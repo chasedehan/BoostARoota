@@ -132,6 +132,43 @@ def test_fit_transform_returns_dataframe_with_subset_columns():
     assert set(X_new.columns).issubset(set(X.columns))
 
 
+def _check_feature_selection(labels, **kwargs):
+    np.random.seed(42)
+    y = np.arange(128) % 2
+    X = pd.DataFrame(np.column_stack((y, np.ones(len(y)))), columns=labels)
+    original = X.copy()
+    br = BoostARoota(iters=2, max_rounds=3, silent=True, **kwargs)
+    selected = br.fit_transform(X, y)
+    assert list(br.keep_vars_) == [original.columns[0]]
+    pd.testing.assert_frame_equal(selected, original.iloc[:, :1])
+    pd.testing.assert_frame_equal(br.transform(X.iloc[:, ::-1]), selected)
+    pd.testing.assert_frame_equal(X, original)
+    with pytest.raises(KeyError):
+        br.transform(X.iloc[:, 1:])
+
+
+def test_xgb_preserves_dataframe_column_labels():
+    for labels in (None, [1, '1'], ['ShadowVar1', 'constant'], ['x[0]', 'x[1]']):
+        _check_feature_selection(labels, metric='logloss')
+
+
+def test_sklearn_preserves_dataframe_column_labels():
+    for labels in (None, ['1', 1], ['ShadowVar1', 'constant']):
+        clf = ExtraTreesClassifier(n_estimators=10, max_features=None, random_state=42)
+        _check_feature_selection(labels, clf=clf)
+
+
+def test_transform_uses_boolean_column_labels_as_names():
+    _check_feature_selection([True, False], metric='logloss')
+
+
+def test_duplicate_column_labels_are_ambiguous():
+    X = pd.DataFrame([[0, 1], [1, 0]], columns=[1, 1])
+    br = BoostARoota(metric='logloss', iters=1, silent=True)
+    with pytest.raises(ValueError, match="unique column labels"):
+        br.fit(X, [0, 1])
+
+
 def test_transform_before_fit_raises():
     X, _ = make_classification_df()
     br = BoostARoota(metric='logloss', silent=True)

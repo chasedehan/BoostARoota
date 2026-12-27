@@ -58,7 +58,11 @@ class BoostARoota(object):
     def transform(self, x):
         if self.keep_vars_ is None:
             raise ValueError("You need to fit the model first")
-        return x[self.keep_vars_]
+        # Boolean labels passed directly to x[...] would select rows.
+        positions = x.columns.get_indexer(self.keep_vars_)
+        if (positions == -1).any():
+            raise KeyError(self.keep_vars_[positions == -1].tolist())
+        return x.iloc[:, positions]
 
     def fit_transform(self, x, y):
         self.fit(x, y)
@@ -69,6 +73,10 @@ class BoostARoota(object):
 # Helper Functions to do the Heavy Lifting
 #
 ########################################################################################
+
+
+def _shadow_names(count):
+    return [f'ShadowVar{i + 1}' for i in range(count)]
 
 
 def _create_shadow(x_train):
@@ -83,7 +91,7 @@ def _create_shadow(x_train):
         # Use permutation which returns a new shuffled array, compatible with numpy 1.x and 2.x
         x_shadow[c] = np.random.permutation(x_shadow[c].values)
     # rename the shadow
-    shadow_names = ["ShadowVar" + str(i + 1) for i in range(x_train.shape[1])]
+    shadow_names = _shadow_names(x_train.shape[1])
     x_shadow.columns = shadow_names
     # Combine to make one new dataframe
     new_x = pd.concat([x_train, x_shadow], axis=1)
@@ -260,7 +268,19 @@ def _BoostARoota(x, y, metric, clf, cutoff, iters, max_rounds, delta, silent, ta
     :return: names of the variables to keep
     """
 
+    if not x.columns.is_unique:
+        raise ValueError("BoostARoota requires unique column labels")
+
     new_x = x.copy()
+    # XGBoost stringifies feature names and sklearn rejects mixed label types.
+    # Keep one mapping across rounds so real columns never alias a shadow.
+    original_labels = None
+    shadows = set(_shadow_names(x.shape[1]))
+    if any(type(c) is not str or c in shadows or
+           (clf is None and any(char in c for char in '[]<')) for c in x.columns):
+        new_x.columns = [f'Feature{i}' for i in range(x.shape[1])]
+        original_labels = pd.Series(x.columns.tolist(), index=new_x.columns, dtype=object)
+
     #Run through loop until "crit" changes
     i = 0
     while True:
@@ -292,4 +312,6 @@ def _BoostARoota(x, y, metric, clf, cutoff, iters, max_rounds, delta, silent, ta
             new_x = new_x[keep_vars].copy()
     if not silent:
         print("BoostARoota ran successfully! Algorithm went through ", i, " rounds.")
+    if original_labels is not None:
+        keep_vars = keep_vars.map(original_labels)
     return keep_vars
